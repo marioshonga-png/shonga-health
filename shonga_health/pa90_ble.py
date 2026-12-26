@@ -73,7 +73,10 @@ async def _scan_and_sync_pa90(on_log):
     on_log(f"Found {target.name} [{target.address}] (Polaroid Boost BLE). Connecting...")
     captured = []
 
-    async with BleakClient(target.address, timeout=15.0) as client:
+    import subprocess
+    subprocess.run(["bluetoothctl", "disconnect", target.address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    await asyncio.sleep(0.5)
+    async with BleakClient(target, timeout=25.0) as client:
         on_log(f"Connected to {target.name}. Subscribing to GATT notify channels...")
 
         def _on_notify(sender, data: bytearray):
@@ -140,7 +143,7 @@ def sync_pa90_async(on_log):
         try:
             loop.run_until_complete(_scan_and_sync_pa90(on_log))
         except Exception as e:
-            on_log(f"PA90 BLE error: {e}")
+            on_log(f"PA90 BLE error ({type(e).__name__}): {e or repr(e)}")
         finally:
             loop.close()
     threading.Thread(target=_runner, daemon=True).start()
