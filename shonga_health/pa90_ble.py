@@ -1,4 +1,4 @@
-import asyncio, datetime, threading
+import asyncio, datetime, threading, subprocess
 from shonga_health.database import get_conn
 
 NUS_RX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
@@ -7,31 +7,26 @@ CTRL_UUID   = "00004a02-0000-1000-8000-00805f9b34fb"
 JL_TX_UUID  = "0000ae01-0000-1000-8000-00805f9b34fb"
 JL_RX_UUID  = "0000ae02-0000-1000-8000-00805f9b34fb"
 
-# Standard Smart-Time / Jieli / Nordic UART query frames (steps, HR, BP, battery/sync)
 PROBE_FRAMES = [
-    (NUS_TX_UUID, bytes.fromhex("ab0004ff310101")),   # Smart-Time step & calorie query
-    (NUS_TX_UUID, bytes.fromhex("ab0004ff310901")),   # Heart rate / SpO2 / BP telemetry
-    (NUS_TX_UUID, bytes.fromhex("cd00051201180001")), # Real-time sensor stream request
-    (JL_TX_UUID,  bytes.fromhex("fedc000101ef")),     # Jieli AE01 status/step poll
-    (CTRL_UUID,   bytes.fromhex("0100")),             # 4A02 telemetry trigger
+    (NUS_TX_UUID, bytes.fromhex("ab0004ff310101")),
+    (NUS_TX_UUID, bytes.fromhex("ab0004ff310901")),
+    (NUS_TX_UUID, bytes.fromhex("cd00051201180001")),
+    (JL_TX_UUID,  bytes.fromhex("fedc000101ef")),
+    (CTRL_UUID,   bytes.fromhex("0100")),
 ]
 
 def _decode_pa90_packet(uuid: str, data: bytearray) -> dict:
-    """Decode known Smart-Time / Jieli frames and return raw hex + any extracted metrics."""
     b = bytes(data)
     res = {"hex": b.hex(" "), "steps": 0, "hr": 0, "sys": 0, "dia": 0, "spo2": 0}
     if len(b) < 4:
         return res
 
-    # Smart-Time / FitCloud response header (0xAB ... 0x31)
     if b[0] == 0xAB and len(b) >= 10:
         cmd = b[5] if len(b) > 5 else 0
-        # Step / distance / calorie summary frame
         if cmd in (0x31, 0x51) and len(b) >= 12:
             st = int.from_bytes(b[6:9], "big")
             if 0 < st < 150000:
                 res["steps"] = st
-        # Vitals frame (HR, SpO2, Systolic, Diastolic)
         elif cmd in (0x32, 0x09) and len(b) >= 10:
             hr, sp, sys_v, dia_v = b[6], b[7], b[8], b[9]
             if 35 <= hr <= 220: res["hr"] = hr
@@ -39,7 +34,6 @@ def _decode_pa90_packet(uuid: str, data: bytearray) -> dict:
             if 60 <= sys_v <= 240 and 40 <= dia_v <= 150:
                 res["sys"], res["dia"] = sys_v, dia_v
 
-    # Jieli AE02 telemetry frame (0xFE 0xDC ...)
     elif b[0] == 0xFE and b[1] == 0xDC and len(b) >= 8:
         st = int.from_bytes(b[4:7], "big")
         if 0 < st < 150000:
@@ -53,31 +47,34 @@ async def _scan_and_sync_pa90(on_log):
     try:
         from bleak import BleakScanner, BleakClient
     except ImportError:
-        on_log("Install python3-bleak first: sudo dnf install -y python3-bleak")
+        on_log("Install bleak first: pip3 install --target=/opt/shonga-health/vendor bleak")
         return
 
-    on_log("Scanning Bluetooth LE for Polaroid Boost (PA90)...")
-    devices = await BleakScanner.discover(timeout=8.0)
-    target = None
-    for d in devices:
-        name = (d.name or "").strip()
-        if "PA90" in name.upper() or "POLAROID" in name.upper():
-            target = d
-            break
+    on_log("Scanning Bluetooth LE for Polaroid Boost (PA90 / Mfg 0x05D6)...")
 
+    def _is_pa90(device, adv_data):
+        nm = (device.name or getattr(adv_data, "local_name", "") or "").upper()
+        mfg = getattr(adv_data, "manufacturer_data", {}) or {}
+        uuids = [u.lower() for u in (getattr(adv_data, "service_uuids", []) or [])]
+        return ("PA90" in nm) or ("POLAROID" in nm) or (0x05D6 in mfg) or any("6e400001" in u or "ae00" in u for u in uuids)
+
+    target = await BleakScanner.find_device_by_filter(_is_pa90, timeout=12.0)
     if not target:
-        found_names = [f"{d.name or 'Unknown'} ({d.address})" for d in devices[:8]]
-        on_log(f"PA90 not found in scan. Ensure Gadgetbridge/Smart-Time Pro is disconnected. Seen: {', '.join(found_names) or 'none'}")
+        on_log("PA90 BLE advertisement not seen. Wake the watch screen and ensure phone Bluetooth is off.")
         return
 
-    on_log(f"Found {target.name} [{target.address}] (Polaroid Boost BLE). Connecting...")
+    on_log(f"Locked onto {target.name or 'PA90'} [{target.address}]. Opening LE GATT bearer...")
     captured = []
 
-    import subprocess
-    subprocess.run(["bluetoothctl", "disconnect", target.address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    await asyncio.sleep(0.5)
+    dev_path = f"/org/bluez/hci0/dev_{target.address.replace(':', '_')}"
+    subprocess.run(
+        ["busctl", "call", "org.bluez", dev_path, "org.bluez.Device1", "ConnectProfile", "s", "00001800-0000-1000-8000-00805f9b34fb"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    await asyncio.sleep(0.8)
+
     async with BleakClient(target, timeout=25.0) as client:
-        on_log(f"Connected to {target.name}. Subscribing to GATT notify channels...")
+        on_log(f"Connected to {target.name or 'PA90'}. Subscribing to GATT notify channels...")
 
         def _on_notify(sender, data: bytearray):
             uuid_str = getattr(sender, "uuid", str(sender))
@@ -100,7 +97,6 @@ async def _scan_and_sync_pa90(on_log):
 
         await asyncio.sleep(2.5)
 
-    # Save any decoded metrics into SQLite
     now_dt = datetime.datetime.now()
     d_str = now_dt.strftime("%Y-%m-%d")
     ts_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
