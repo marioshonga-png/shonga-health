@@ -154,6 +154,13 @@ def _run_gatttool_sync(mac: str, on_log) -> bytes:
                             pkt_count += 1
                             if pkt_count <= 8:
                                 on_log(f"RX [0x0008]: {b[:20].hex(' ')}{' ...' if len(b) > 20 else ''}")
+                            if len(b) >= 9 and b[0] == 0xAB and b[1] == 0x01:
+                                p_len = (b[2] << 8) | b[3]
+                                w_pay = b[6 : 6 + p_len]
+                                if w_pay:
+                                    ack_hex = _pack_sma_ack(w_pay)
+                                    gt.stdin.write(f"char-write-cmd 0x0006 {ack_hex}\n".encode())
+                                    gt.stdin.flush()
         return batch
 
     try:
