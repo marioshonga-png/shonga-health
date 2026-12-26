@@ -23,13 +23,23 @@ def _pack_sma_v3(payload: bytes) -> str:
     ])
     return (hdr + payload).hex()
 
+def _pack_sma_ack(payload: bytes) -> str:
+    crc = _crc16_sma(payload)
+    hdr = bytes([
+        0xAB, 0x11,
+        (len(payload) >> 8) & 0xFF, len(payload) & 0xFF,
+        (crc >> 8) & 0xFF, crc & 0xFF,
+    ])
+    return (hdr + payload).hex()
+
 def _build_init_sequence() -> list[str]:
     now = datetime.datetime.now()
     y_off = max(0, now.year - 2000)
     time_payload = bytes([0x02, 0x01, 0x00, y_off, now.month, now.day, now.hour, now.minute, now.second])
     return [
-        "ab010007b1b2030220ffffffff",  # Auth / Bind
-        "ab010004bea102020008",        # Session init
+        "ab010007b1b2030220ffffffff",        # Auth / Bind
+        _pack_sma_ack(b"\x03\x01\x30"),    # ACK watch session-ready request (ab 01 ... 03 01 30)
+        "ab010004bea102020008",              # Session init
         _pack_sma_v3(time_payload),    # Time sync
         "ab010003fca0020310",          # Battery %
         "ab010003ad10050210",          # Activity / Steps records
@@ -150,7 +160,7 @@ def _run_gatttool_sync(mac: str, on_log) -> bytes:
         _send_and_drain("connect", 4.0)
         _send_and_drain("char-write-req 0x0009 0100", 0.5)
         for hx in _build_init_sequence():
-            _send_and_drain(f"char-write-cmd 0x0006 {hx}", 0.35)
+            _send_and_drain(f"char-write-cmd 0x0006 {hx}", 0.55)
 
         # Drain all stored step-counter pages via 05 0b 10 (Read) + 05 0b 30 (ACK) loop
         for _page in range(15):
