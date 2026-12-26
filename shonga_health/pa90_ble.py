@@ -37,7 +37,7 @@ def _build_init_sequence() -> list[str]:
     y_off = max(0, now.year - 2000)
     time_payload = bytes([0x02, 0x01, 0x00, y_off, now.month, now.day, now.hour, now.minute, now.second])
     return [
-        "ab010007b1b2030220ffffffff",        # Auth / Bind
+        _pack_sma_v3(b"\x03\x01\x10\xff\xff\xff\xff"), "ab010007b1b2030220ffffffff",        # Auth / Bind
         "ab010004bea102020008",              # Session init
         _pack_sma_v3(time_payload),    # Time sync
         "ab010003fca0020310",          # Battery %
