@@ -38,7 +38,6 @@ def _build_init_sequence() -> list[str]:
     time_payload = bytes([0x02, 0x01, 0x00, y_off, now.month, now.day, now.hour, now.minute, now.second])
     return [
         "ab010007b1b2030220ffffffff",        # Auth / Bind
-        _pack_sma_ack(b"\x03\x01\x30"),    # 3-byte ACK for watch session-ready request
         "ab010004bea102020008",              # Session init
         _pack_sma_v3(time_payload),    # Time sync
         "ab010003fca0020310",          # Battery %
@@ -154,18 +153,12 @@ def _run_gatttool_sync(mac: str, on_log) -> bytes:
                             pkt_count += 1
                             if pkt_count <= 8:
                                 on_log(f"RX [0x0008]: {b[:20].hex(' ')}{' ...' if len(b) > 20 else ''}")
-                            if len(b) >= 9 and b[0] == 0xAB and b[1] == 0x01:
-                                p_len = (b[2] << 8) | b[3]
-                                w_pay = b[6 : 6 + p_len]
-                                if w_pay:
-                                    ack_hex = _pack_sma_ack(w_pay[:3])
-                                    gt.stdin.write(f"char-write-cmd 0x0006 {ack_hex}\n".encode())
-                                    gt.stdin.flush()
+
         return batch
 
     try:
         _send_and_drain("connect", 4.0)
-        _send_and_drain("mtu 247", 0.5)
+        _send_and_drain("mtu 512", 0.5)
         _send_and_drain("char-write-req 0x0009 0100", 0.5)
         for hx in _build_init_sequence():
             _send_and_drain(f"char-write-cmd 0x0006 {hx}", 0.55)
