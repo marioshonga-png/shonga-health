@@ -1,107 +1,108 @@
-import asyncio, datetime, threading, subprocess
+import datetime, threading, subprocess, re, time
 from shonga_health.database import get_conn
 
-NUS_RX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
-NUS_TX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
-CTRL_UUID   = "00004a02-0000-1000-8000-00805f9b34fb"
-JL_TX_UUID  = "0000ae01-0000-1000-8000-00805f9b34fb"
-JL_RX_UUID  = "0000ae02-0000-1000-8000-00805f9b34fb"
+PA90_DEFAULT_MAC = "C0:09:DE:B7:46:67"
 
-PROBE_FRAMES = [
-    (NUS_TX_UUID, bytes.fromhex("ab0004ff310101")),
-    (NUS_TX_UUID, bytes.fromhex("ab0004ff310901")),
-    (NUS_TX_UUID, bytes.fromhex("cd00051201180001")),
-    (JL_TX_UUID,  bytes.fromhex("fedc000101ef")),
-    (CTRL_UUID,   bytes.fromhex("0100")),
+PROBE_HEX = [
+    "ab0004ff310101",
+    "ab0004ff310901",
+    "cd00051201180001",
+    "fedc000101ef",
 ]
 
-def _decode_pa90_packet(uuid: str, data: bytearray) -> dict:
-    b = bytes(data)
-    res = {"hex": b.hex(" "), "steps": 0, "hr": 0, "sys": 0, "dia": 0, "spo2": 0}
-    if len(b) < 4:
+def _decode_pa90_packet(src_tag: str, data: bytes) -> dict:
+    res = {"hex": data.hex(" "), "steps": 0, "hr": 0, "sys": 0, "dia": 0, "spo2": 0}
+    if len(data) < 4:
         return res
 
-    if b[0] == 0xAB and len(b) >= 10:
-        cmd = b[5] if len(b) > 5 else 0
-        if cmd in (0x31, 0x51) and len(b) >= 12:
-            st = int.from_bytes(b[6:9], "big")
+    if data[0] == 0xAB and len(data) >= 10:
+        cmd = data[5] if len(data) > 5 else 0
+        if cmd in (0x31, 0x51) and len(data) >= 12:
+            st = int.from_bytes(data[6:9], "big")
             if 0 < st < 150000:
                 res["steps"] = st
-        elif cmd in (0x32, 0x09) and len(b) >= 10:
-            hr, sp, sys_v, dia_v = b[6], b[7], b[8], b[9]
+        elif cmd in (0x32, 0x09) and len(data) >= 10:
+            hr, sp, sys_v, dia_v = data[6], data[7], data[8], data[9]
             if 35 <= hr <= 220: res["hr"] = hr
             if 70 <= sp <= 100: res["spo2"] = sp
             if 60 <= sys_v <= 240 and 40 <= dia_v <= 150:
                 res["sys"], res["dia"] = sys_v, dia_v
 
-    elif b[0] == 0xFE and b[1] == 0xDC and len(b) >= 8:
-        st = int.from_bytes(b[4:7], "big")
+    elif data[0] == 0xFE and data[1] == 0xDC and len(data) >= 8:
+        st = int.from_bytes(data[4:7], "big")
         if 0 < st < 150000:
             res["steps"] = st
-        if len(b) >= 9 and 35 <= b[7] <= 220:
-            res["hr"] = b[7]
+        if len(data) >= 9 and 35 <= data[7] <= 220:
+            res["hr"] = data[7]
 
     return res
 
-async def _scan_and_sync_pa90(on_log):
+def _run_gatttool_sync(mac: str, on_log) -> list[dict]:
+    captured = []
+    on_log(f"Discovering GATT handles on {mac} (LE Public)...")
+    proc_chars = subprocess.run(
+        ["gatttool", "-t", "public", "-b", mac, "--characteristics"],
+        capture_output=True, text=True, timeout=15
+    )
+    if proc_chars.returncode != 0 or not proc_chars.stdout.strip():
+        err_msg = (proc_chars.stderr or proc_chars.stdout or "No response").strip()
+        on_log(f"LE Public characteristic scan note: {err_msg}")
+        return captured
+
+    tx_handles = []
+    rx_cccd_handles = []
+    for line in proc_chars.stdout.splitlines():
+        m = re.search(r"char value handle = (0x[0-9a-fA-F]+), uuid = ([0-9a-fA-F-]+)", line)
+        if not m:
+            continue
+        val_h, uuid_s = m.group(1), m.group(2).lower()
+        val_int = int(val_h, 16)
+        if any(u in uuid_s for u in ("6e400002", "0000ae01", "00004a02")):
+            tx_handles.append((val_h, uuid_s[:8]))
+        if any(u in uuid_s for u in ("6e400003", "0000ae02", "00004a02")):
+            rx_cccd_handles.append((f"0x{val_int + 1:04x}", uuid_s[:8]))
+
+    on_log(f"Mapped TX handles {[h[0] for h in tx_handles]} & Notify CCCDs {[h[0] for h in rx_cccd_handles]}. Listening...")
+
+    gt = subprocess.Popen(
+        ["gatttool", "-t", "public", "-b", mac, "-I"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
     try:
-        from bleak import BleakScanner, BleakClient
-    except ImportError:
-        on_log("Install bleak first: pip3 install --target=/opt/shonga-health/vendor bleak")
-        return
+        gt.stdin.write("connect\n")
+        gt.stdin.flush()
+        time.sleep(2.5)
 
-    on_log("Scanning Bluetooth LE for Polaroid Boost (PA90 / Mfg 0x05D6)...")
+        for cccd_h, _ in rx_cccd_handles:
+            gt.stdin.write(f"char-write-req {cccd_h} 0100\n")
+            gt.stdin.flush()
+            time.sleep(0.35)
 
-    def _is_pa90(device, adv_data):
-        nm = (device.name or getattr(adv_data, "local_name", "") or "").upper()
-        mfg = getattr(adv_data, "manufacturer_data", {}) or {}
-        uuids = [u.lower() for u in (getattr(adv_data, "service_uuids", []) or [])]
-        return ("PA90" in nm) or ("POLAROID" in nm) or (0x05D6 in mfg) or any("6e400001" in u or "ae00" in u for u in uuids)
+        for tx_h, _ in tx_handles:
+            for hx in PROBE_HEX:
+                gt.stdin.write(f"char-write-cmd {tx_h} {hx}\n")
+                gt.stdin.flush()
+                time.sleep(0.45)
 
-    found_evt = asyncio.Event()
-    holder = {"dev": None}
+        time.sleep(2.5)
+        gt.stdin.write("disconnect\nquit\n")
+        gt.stdin.flush()
+        out_txt, _ = gt.communicate(timeout=6)
+    except Exception:
+        gt.kill()
+        out_txt = ""
 
-    def _cb(device, adv_data):
-        if _is_pa90(device, adv_data) and not found_evt.is_set():
-            holder["dev"] = device
-            found_evt.set()
+    for line in out_txt.splitlines():
+        if "Notification handle" in line or "Indication handle" in line:
+            vm = re.search(r"value:\s*([0-9a-fA-F\s]+)", line)
+            if vm:
+                raw_b = bytes.fromhex(vm.group(1).strip())
+                dec = _decode_pa90_packet("gatttool", raw_b)
+                captured.append(dec)
+                on_log(f"RX [LE]: {dec['hex']}")
+    return captured
 
-    # Keep BleakScanner active during BleakClient.connect() so BlueZ does not purge dev_C0_09_DE_B7_46_67
-    async with BleakScanner(detection_callback=_cb):
-        try:
-            await asyncio.wait_for(found_evt.wait(), timeout=12.0)
-        except asyncio.TimeoutError:
-            on_log("PA90 BLE advertisement not seen. Wake the watch screen and ensure phone Bluetooth is off.")
-            return
-
-        target = holder["dev"]
-        on_log(f"Locked onto {target.name or 'PA90'} [{target.address}]. Opening GATT session...")
-        captured = []
-
-        async with BleakClient(target, timeout=25.0) as client:
-            on_log(f"Connected to {target.name or 'PA90'}. Subscribing to GATT notify channels...")
-
-            def _on_notify(sender, data: bytearray):
-                uuid_str = getattr(sender, "uuid", str(sender))
-                decoded = _decode_pa90_packet(uuid_str, data)
-                captured.append(decoded)
-                on_log(f"RX [{uuid_str[:8]}]: {decoded['hex']}")
-
-            for notify_uuid in (NUS_RX_UUID, CTRL_UUID, JL_RX_UUID):
-                try:
-                    await client.start_notify(notify_uuid, _on_notify)
-                except Exception:
-                    pass
-
-            for tx_uuid, frame in PROBE_FRAMES:
-                try:
-                    await client.write_gatt_char(tx_uuid, frame, response=False)
-                    await asyncio.sleep(0.6)
-                except Exception:
-                    pass
-
-            await asyncio.sleep(2.5)
-
+def _save_captured_metrics(captured: list[dict], on_log):
     now_dt = datetime.datetime.now()
     d_str = now_dt.strftime("%Y-%m-%d")
     ts_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -133,18 +134,15 @@ async def _scan_and_sync_pa90(on_log):
     if saved_notes:
         on_log(f"Synced from PA90: {', '.join(dict.fromkeys(saved_notes))}")
     elif captured:
-        on_log(f"Received {len(captured)} raw hex packet(s) from PA90—paste the RX hex lines above so we can map exact byte offsets for your firmware!")
+        on_log(f"Received {len(captured)} raw hex packet(s) from PA90—paste the RX lines above so we can map exact byte offsets for your firmware!")
     else:
-        on_log("Connected to PA90, but no notification frames returned yet—start HR/BP measurement on the watch while scanning to capture live notify frames.")
+        on_log("No notification packets captured yet—ensure watch screen is awake and phone Bluetooth is off.")
 
 def sync_pa90_async(on_log):
     def _runner():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(_scan_and_sync_pa90(on_log))
+            captured = _run_gatttool_sync(PA90_DEFAULT_MAC, on_log)
+            _save_captured_metrics(captured, on_log)
         except Exception as e:
             on_log(f"PA90 BLE error ({type(e).__name__}): {e or repr(e)}")
-        finally:
-            loop.close()
     threading.Thread(target=_runner, daemon=True).start()
