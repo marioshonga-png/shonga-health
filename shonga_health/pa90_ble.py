@@ -58,44 +58,49 @@ async def _scan_and_sync_pa90(on_log):
         uuids = [u.lower() for u in (getattr(adv_data, "service_uuids", []) or [])]
         return ("PA90" in nm) or ("POLAROID" in nm) or (0x05D6 in mfg) or any("6e400001" in u or "ae00" in u for u in uuids)
 
-    target = await BleakScanner.find_device_by_filter(_is_pa90, timeout=12.0)
-    if not target:
-        on_log("PA90 BLE advertisement not seen. Wake the watch screen and ensure phone Bluetooth is off.")
-        return
+    found_evt = asyncio.Event()
+    holder = {"dev": None}
 
-    on_log(f"Locked onto {target.name or 'PA90'} [{target.address}]. Opening LE GATT bearer...")
-    captured = []
+    def _cb(device, adv_data):
+        if _is_pa90(device, adv_data) and not found_evt.is_set():
+            holder["dev"] = device
+            found_evt.set()
 
-    dev_path = f"/org/bluez/hci0/dev_{target.address.replace(':', '_')}"
-    subprocess.run(
-        ["busctl", "call", "org.bluez", dev_path, "org.bluez.Device1", "ConnectProfile", "s", "00001800-0000-1000-8000-00805f9b34fb"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    await asyncio.sleep(0.8)
+    # Keep BleakScanner active during BleakClient.connect() so BlueZ does not purge dev_C0_09_DE_B7_46_67
+    async with BleakScanner(detection_callback=_cb):
+        try:
+            await asyncio.wait_for(found_evt.wait(), timeout=12.0)
+        except asyncio.TimeoutError:
+            on_log("PA90 BLE advertisement not seen. Wake the watch screen and ensure phone Bluetooth is off.")
+            return
 
-    async with BleakClient(target, timeout=25.0) as client:
-        on_log(f"Connected to {target.name or 'PA90'}. Subscribing to GATT notify channels...")
+        target = holder["dev"]
+        on_log(f"Locked onto {target.name or 'PA90'} [{target.address}]. Opening GATT session...")
+        captured = []
 
-        def _on_notify(sender, data: bytearray):
-            uuid_str = getattr(sender, "uuid", str(sender))
-            decoded = _decode_pa90_packet(uuid_str, data)
-            captured.append(decoded)
-            on_log(f"RX [{uuid_str[:8]}]: {decoded['hex']}")
+        async with BleakClient(target, timeout=25.0) as client:
+            on_log(f"Connected to {target.name or 'PA90'}. Subscribing to GATT notify channels...")
 
-        for notify_uuid in (NUS_RX_UUID, CTRL_UUID, JL_RX_UUID):
-            try:
-                await client.start_notify(notify_uuid, _on_notify)
-            except Exception:
-                pass
+            def _on_notify(sender, data: bytearray):
+                uuid_str = getattr(sender, "uuid", str(sender))
+                decoded = _decode_pa90_packet(uuid_str, data)
+                captured.append(decoded)
+                on_log(f"RX [{uuid_str[:8]}]: {decoded['hex']}")
 
-        for tx_uuid, frame in PROBE_FRAMES:
-            try:
-                await client.write_gatt_char(tx_uuid, frame, response=False)
-                await asyncio.sleep(0.6)
-            except Exception:
-                pass
+            for notify_uuid in (NUS_RX_UUID, CTRL_UUID, JL_RX_UUID):
+                try:
+                    await client.start_notify(notify_uuid, _on_notify)
+                except Exception:
+                    pass
 
-        await asyncio.sleep(2.5)
+            for tx_uuid, frame in PROBE_FRAMES:
+                try:
+                    await client.write_gatt_char(tx_uuid, frame, response=False)
+                    await asyncio.sleep(0.6)
+                except Exception:
+                    pass
+
+            await asyncio.sleep(2.5)
 
     now_dt = datetime.datetime.now()
     d_str = now_dt.strftime("%Y-%m-%d")
