@@ -1,4 +1,4 @@
-import os, json, datetime
+import os, json, datetime, subprocess, threading
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton,
     QComboBox, QSpinBox, QTabWidget, QWidget, QLineEdit, QFileDialog,
@@ -147,6 +147,7 @@ class SettingsDialog(QDialog):
 
         self.bridge = _SyncBridge()
         self.bridge.msg_sig.connect(self._append_log)
+        self.bridge.msg_sig.connect(lambda m: self.gdrive_status_lbl.setText(m) if hasattr(self, 'gdrive_status_lbl') and ('Google Drive' in m or 'Backup' in m) else None)
 
         lay = QVBoxLayout(self)
         hdr = QLabel("⚙  Application Settings, Databases & Smartwatch Integration")
@@ -161,7 +162,13 @@ class SettingsDialog(QDialog):
         lay.addWidget(tabs, 1)
 
         bot = QHBoxLayout()
-        bot.addStretch()
+        self.gdrive_status_lbl = QLabel("Daily Google Drive backup scheduled (20:00)")
+        self.gdrive_status_lbl.setStyleSheet("color: #94a3b8; font-size: 13px;")
+        btn_gdrive = QPushButton("☁️ Backup to Google Drive Now")
+        btn_gdrive.setStyleSheet("background-color: #1e88e5; color: #ffffff; font-weight: bold;")
+        btn_gdrive.clicked.connect(self._run_gdrive_backup)
+        bot.addWidget(btn_gdrive)
+        bot.addWidget(self.gdrive_status_lbl, 1)
         btn_close = QPushButton("Close Settings")
         btn_close.clicked.connect(self.accept)
         bot.addWidget(btn_close)
@@ -551,3 +558,22 @@ class SettingsDialog(QDialog):
         self._save_strava_tab()
         self.bridge.msg_sig.emit("Uploading PA90 workouts to Strava for Discovery Vitality...")
         sync_strava_async(lambda m: (self.bridge.msg_sig.emit(m), self.dataSynced.emit()))
+
+
+    def _run_gdrive_backup(self):
+        script = os.path.expanduser("~/.local/bin/backup-shonga-health.sh")
+        if not os.path.isfile(script):
+            self.gdrive_status_lbl.setText("⚠️ Backup script not found at ~/.local/bin/backup-shonga-health.sh")
+            return
+        self.gdrive_status_lbl.setText("Uploading SQLite snapshot & config to Google Drive...")
+        def _worker():
+            try:
+                res = subprocess.run([script], capture_output=True, text=True, timeout=60)
+                if res.returncode == 0:
+                    msg = f"✅ Backed up to Google Drive ({datetime.datetime.now().strftime('%H:%M:%S')})"
+                else:
+                    msg = f"⚠️ Backup error: {(res.stderr or res.stdout).strip()[:100]}"
+            except Exception as e:
+                msg = f"⚠️ Backup failed: {e}"
+            self.bridge.msg_sig.emit(msg)
+        threading.Thread(target=_worker, daemon=True).start()

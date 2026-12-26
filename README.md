@@ -1,27 +1,17 @@
 # Shonga Health Suite
 
-A comprehensive, offline-first personal health, vitals, nutrition, and medication desktop tracker built with Python and PySide6 for Fedora Linux.
+An offline-first personal health, vitals, nutrition, medication, and smartwatch tracking suite built with Python and PySide6 for Fedora Linux.
 
 ## Key Features
-- **Goals Dashboard-in-a-Dashboard:** Live circular progress wheels for Weight, Blood Pressure, Sleep, Dietary Calories, Exercise Duration, and Active Burn.
-- **Blood Pressure & Medication Response Tracking:** Log blood pressure readings (with monitor photo EXIF timestamp extraction), manage fixed daily or per-day medication schedules (with OpenFDA & South African brand catalogs), and visualize medication timing directly on BP graphs via white arrowhead markers.
-- **Multi-Ingredient Meal Composer & Fasting Curve:** Compose single timestamped meals from a built-in offline food catalog + OpenFoodFacts auto-caching, plotted over a 24-hour `0 kcal` fasting baseline.
-- **Activity, Sedentary Windows & Smartwatch Sync:** Track timestamped step intervals, sedentary gaps, workouts, and sync exports from **Polaroid Boost (Smart-Time Pro)**, Strava, Garmin, and Samsung Health.
-- **Clinical Word Report Export & Local AI Coaching:** Export graphical `.docx` reports with international clinical guideline benchmarks and local Ollama health coaching.
+- **Top Goal Wheels & Custom Goals Manager:** Live circular progress rings across Daily, Monthly, Yearly, and Timed or All-Time Custom goals.
+- **Polaroid Boost PA90 Direct BLE Sync:** Syncs steps, intraday step intervals, heart rate, blood pressure, SpO2, recorded workouts, and multi-night sleep stages over BlueZ.
+- **Watch-Style Sleep Hypnogram:** Renders timestamped Deep, Light, REM, and Wide Awake sleep stages alongside restorative sleep trends.
+- **Strava & Discovery Vitality Bridge:** Two-way OAuth sync that uploads watch workouts and daily step walks to Strava for Discovery Vitality points.
+- **Blood Pressure, Medications & Nutrition:** Monitor photo EXIF timestamp parsing, medication response markers on BP graphs, multi-ingredient meal composition, and clinical `.docx` reports.
+- **Google Drive Cloud Backup:** 1-click SQLite snapshot and config backup inside Settings plus automated daily `systemd` backups.
 
 ## Quick Install on Fedora Linux
-
-### Option 1: Install via RPM (Recommended)
-Download the latest `.rpm` from the [Releases](https://github.com) page and run:
 ```bash
 sudo dnf install -y ./shonga-health-1.0-*.rpm
-shonga-health
-```
-
-### Option 2: Install from Source
-```bash
-git clone https://github.com/marioshonga-png/shonga-health.git
-cd shonga-health
-./install.sh
 shonga-health
 ```
