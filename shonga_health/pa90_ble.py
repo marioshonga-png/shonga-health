@@ -37,7 +37,7 @@ def _build_init_sequence() -> list[str]:
     y_off = max(0, now.year - 2000)
     time_payload = bytes([0x02, 0x01, 0x00, y_off, now.month, now.day, now.hour, now.minute, now.second])
     return [
-        _pack_sma_v3(b"\x03\x01\x10\x01\x02\x03\x04"), _pack_sma_v3(b"\x03\x02\x20\x01\x02\x03\x04"),        # Auth / Bind
+        "ab010007b1b2030220ffffffff",        # Auth / Bind
         "ab010004bea102020008",              # Session init
         _pack_sma_v3(time_payload),    # Time sync
         "ab010003fca0020310",          # Battery %
@@ -154,7 +154,8 @@ def _run_gatttool_sync(mac: str, on_log) -> bytes:
                             if pkt_count <= 8:
                                 on_log(f"RX [0x0008]: {b[:20].hex(' ')}{' ...' if len(b) > 20 else ''}")
                             if b == bytes.fromhex("ab010004844503013000"):
-                                gt.stdin.write(b"char-write-cmd 0x0006 ab110004844503013000\n")
+                                bind_hex = _pack_sma_v3(b"\x03\x01\x10\xff\xff\xff\xff")
+                                gt.stdin.write(f"char-write-cmd 0x0006 {bind_hex}\n".encode())
                                 gt.stdin.flush()
 
         return batch
