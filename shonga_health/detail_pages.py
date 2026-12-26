@@ -69,6 +69,66 @@ class _DetailChart(FigureCanvasQTAgg):
             self.ax.set_xticklabels(labels[::step], rotation=22, ha="right")
         self.fig.tight_layout()
         self.draw()
+    def render_sleep_hypnogram(self, title: str, segments: list[dict], summary_row=None):
+        import matplotlib.dates as mdates
+        self.ax.clear()
+        self.ax.set_facecolor((0.06, 0.09, 0.14, 0.85))
+        self.ax.tick_params(colors="#e2e8f0", labelsize=10)
+        for sp in self.ax.spines.values():
+            sp.set_color((0.45, 0.52, 0.65, 0.45))
+        self.ax.grid(True, axis="x", color=(0.45, 0.52, 0.65, 0.25), linestyle="--", linewidth=0.8)
+        self.ax.set_title(title, color="#ffffff", fontsize=13, fontweight="bold", pad=10)
+
+        stage_cfg = {
+            "Deep Sleep":  {"y": 0, "color": "#2979ff", "label": "Deep sleep"},
+            "Light Sleep": {"y": 1, "color": "#4dd0e1", "label": "Light sleep"},
+            "REM":         {"y": 2, "color": "#ffd54f", "label": "REM"},
+            "Wide Awake":  {"y": 3, "color": "#ff7043", "label": "Wide awake"},
+        }
+
+        if not segments:
+            self.ax.text(0.5, 0.5, "Sync PA90 watch to view timestamped sleep stages", color="#94a3b8", ha="center", va="center", fontsize=13)
+            self.draw()
+            return
+
+        seen = set()
+        for seg in segments:
+            st_dt = datetime.datetime.strptime(seg["start_ts"][:19], "%Y-%m-%d %H:%M:%S")
+            en_dt = datetime.datetime.strptime(seg["end_ts"][:19], "%Y-%m-%d %H:%M:%S")
+            cfg = stage_cfg.get(seg["stage"], stage_cfg["Light Sleep"])
+            x0 = mdates.date2num(st_dt)
+            width = max(1.0 / 1440.0, mdates.date2num(en_dt) - x0)
+            lbl = cfg["label"] if seg["stage"] not in seen else None
+            seen.add(seg["stage"])
+            # Full-height watch-style vertical band + stepped stage bar
+            self.ax.barh(cfg["y"], width, left=x0, height=0.72, color=cfg["color"], edgecolor=cfg["color"], alpha=0.95, label=lbl)
+
+        self.ax.set_yticks([0, 1, 2, 3])
+        self.ax.set_yticklabels(["Deep sleep", "Light sleep", "REM", "Wide awake"], fontsize=11, fontweight="bold")
+        self.ax.set_ylim(-0.6, 3.6)
+        self.ax.xaxis_date()
+        self.ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+        self.fig.autofmt_xdate(rotation=0, ha="center")
+
+        if summary_row:
+            rk = summary_row.keys()
+            def _hm(h_val):
+                mins = int(round(float(h_val or 0.0) * 60))
+                return f"{mins // 60:02d}h {mins % 60:02d}m"
+            dh = _hm(summary_row["deep_hrs"]) if "deep_hrs" in rk else "--"
+            lh = _hm(summary_row["light_hrs"]) if "light_hrs" in rk else "--"
+            rh = _hm(summary_row["rem_hrs"]) if "rem_hrs" in rk else "--"
+            ah = _hm(summary_row["awake_hrs"]) if "awake_hrs" in rk else "--"
+            self.ax.set_xlabel(
+                f"● Deep: {dh}    ● Light: {lh}    ● REM: {rh}    ● Wide awake: {ah}",
+                color="#f8fafc", fontsize=11, fontweight="bold", labelpad=8
+            )
+
+        if seen:
+            self.ax.legend(loc="upper right", frameon=True, facecolor="#141a24", edgecolor="#334155", labelcolor="#f8fafc", fontsize=9)
+        self.fig.tight_layout()
+        self.draw()
+
 class MetricDetailPage(QWidget):
     def __init__(self, key: str, title: str, accent: str, btn_label: str | None, dlg_cls,
                  on_back, on_data_changed, parent=None):
@@ -200,7 +260,7 @@ class MetricDetailPage(QWidget):
         ct_lbl.setStyleSheet("font-size: 17px; font-weight: bold; color: #f8fafc;")
         self.chart_range = QComboBox()
         self.chart_range.addItems(["Day", "Week", "Month", "6 Months", "Year"])
-        self.chart_range.setCurrentText("Month")
+        self.chart_range.setCurrentText("Day")
         self.chart_range.setStyleSheet("""
             QComboBox {
                 background-color: #1e2636; color: #00e5ff; font-weight: bold;
@@ -392,12 +452,43 @@ class MetricDetailPage(QWidget):
             elif self.key == "Sleep":
                 day_recs = c.execute("SELECT * FROM sleep_log WHERE date_str=? ORDER BY date_str ASC", (d_str,)).fetchall()
                 range_recs = c.execute("SELECT * FROM sleep_log WHERE date_str >= ? AND date_str <= ? ORDER BY date_str ASC", (cutoff_str, d_str)).fetchall()
-                self._populate_table(
-                    ["Bed -> Wake", "Sleep Duration & Quality"],
-                    [[f"{r['bed_time']}-{r['wake_time']}", f"{r['sleep_hrs']:.2f} hrs  •  {r['quality']}"] for r in reversed(day_recs)]
-                )
-                src_recs = day_recs if c_span == "Day" else range_recs
-                self.chart.render_data(f"Sleep Recovery ({c_span})", [r["date_str"][5:10] for r in src_recs], [float(r["sleep_hrs"]) for r in src_recs], la="Sleep (hrs)")
+                table_rows = []
+                for r in reversed(day_recs):
+                    rk = r.keys()
+                    dh = float(r["deep_hrs"] or 0.0) if "deep_hrs" in rk else 0.0
+                    lh = float(r["light_hrs"] or 0.0) if "light_hrs" in rk else 0.0
+                    rh = float(r["rem_hrs"] or 0.0) if "rem_hrs" in rk else 0.0
+                    ah = float(r["awake_hrs"] or 0.0) if "awake_hrs" in rk else 0.0
+                    stages = f"  |  Deep {dh:.1f}h • Light {lh:.1f}h • REM {rh:.1f}h • Awake {ah:.1f}h" if (dh + lh + rh) > 0 else ""
+                    table_rows.append([f"{r['bed_time']}-{r['wake_time']}", f"{r['sleep_hrs']:.2f} hrs ({r['quality']}){stages}"])
+                self._populate_table(["Bed -> Wake", "Sleep Stages & Quality"], table_rows)
+                if c_span == "Day" and day_recs:
+                    r0 = day_recs[-1]
+                    segs = []
+                    try:
+                        segs = [dict(s) for s in c.execute("SELECT * FROM sleep_segments WHERE date_str=? ORDER BY start_ts ASC", (d_str,)).fetchall()]
+                    except Exception:
+                        segs = []
+                    if segs:
+                        self.chart.render_sleep_hypnogram(
+                            f"Sleep Stages Timeline ({r0['bed_time']} -> {r0['wake_time']} • Total {r0['sleep_hrs']:.2f}h)",
+                            segs,
+                            summary_row=r0
+                        )
+                    else:
+                        self.chart.render_data(f"Sleep Recovery ({d_str})", [r0["date_str"][5:10]], [float(r0["sleep_hrs"])], la="Sleep (hrs)")
+                else:
+                    restorative = [
+                        (float(r["deep_hrs"] or 0.0) + float(r["rem_hrs"] or 0.0)) if "deep_hrs" in r.keys() else 0.0
+                        for r in range_recs
+                    ]
+                    self.chart.render_data(
+                        f"Sleep Recovery & Restorative Stages ({c_span})",
+                        [r["date_str"][5:10] for r in range_recs],
+                        [float(r["sleep_hrs"]) for r in range_recs],
+                        restorative if any(x > 0 for x in restorative) else None,
+                        la="Total Sleep (hrs)", lb="Deep + REM (hrs)"
+                    )
 
             elif self.key == "Workouts":
                 day_recs = c.execute("SELECT * FROM workouts_log WHERE date_str=? ORDER BY start_time ASC", (d_str,)).fetchall()
@@ -472,10 +563,11 @@ class MetricDetailPage(QWidget):
                         self.med_table.setCellWidget(m_i, 3, btn_del_m)
 
                 if c_span == "Day":
+                    day_recs_asc = sorted(day_recs, key=lambda r: r["timestamp"].replace("T", " ").replace("T", " "))
                     markers = []
-                    if day_recs:
-                        bp_mins = [int(r["timestamp"][11:13]) * 60 + int(r["timestamp"][14:16]) for r in day_recs]
-                        top_y = max(float(r["systolic"]) for r in day_recs) + 6.0
+                    if day_recs_asc:
+                        bp_mins = [int(r["timestamp"][11:13]) * 60 + int(r["timestamp"][14:16]) for r in day_recs_asc]
+                        top_y = max(float(r["systolic"]) for r in day_recs_asc) + 6.0
                         for m in meds_today:
                             mt = m["time_str"]
                             m_min = int(mt[:2]) * 60 + int(mt[3:5])
@@ -493,9 +585,9 @@ class MetricDetailPage(QWidget):
                             markers.append((mx, top_y, m["med_name"]))
                     self.chart.render_data(
                         f"BP Response to Meds ({d_str})",
-                        [r["timestamp"][11:16] for r in day_recs],
-                        [float(r["systolic"]) for r in day_recs],
-                        [float(r["diastolic"]) for r in day_recs],
+                        [r["timestamp"][11:16] for r in day_recs_asc],
+                        [float(r["systolic"]) for r in day_recs_asc],
+                        [float(r["diastolic"]) for r in day_recs_asc],
                         la="Systolic", lb="Diastolic", med_markers=markers
                     )
                 else:

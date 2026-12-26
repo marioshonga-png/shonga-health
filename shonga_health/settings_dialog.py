@@ -2,7 +2,7 @@ import os, json, datetime
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton,
     QComboBox, QSpinBox, QTabWidget, QWidget, QLineEdit, QFileDialog,
-    QTextEdit, QApplication
+    QTextEdit, QApplication, QCheckBox, QFrame
 )
 from PySide6.QtCore import Qt, Signal, QObject
 from PySide6.QtGui import QFontDatabase
@@ -12,6 +12,7 @@ from shonga_health.nutrition_ai import search_local_foods, search_open_food_fact
 from shonga_health.meds_ai import search_local_meds, search_online_meds_async
 from shonga_health.ai_importer import import_health_file_async
 from shonga_health.pa90_ble import sync_pa90_async
+from shonga_health.sensors_sync import load_strava_cfg, save_strava_cfg, authorize_strava_oauth_async, sync_strava_async
 
 SMARTWATCH_PROFILES = {
     "Polaroid Boost (via Smart-Time Pro App)": {
@@ -156,6 +157,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_font_tab(), "1. App Font & Display")
         tabs.addTab(self._build_db_tab(), "2. Dietary & Meds Databases")
         tabs.addTab(self._build_device_tab(), "3. Phone & Smartwatch Sync")
+        tabs.addTab(self._build_strava_tab(), "4. Strava & Discovery Vitality")
         lay.addWidget(tabs, 1)
 
         bot = QHBoxLayout()
@@ -327,6 +329,46 @@ class SettingsDialog(QDialog):
         act_row.addWidget(btn_sync_now)
         v.addLayout(act_row)
 
+        scfg = load_strava_cfg()
+        strava_box = QFrame()
+        strava_box.setStyleSheet("background-color: rgba(252, 76, 2, 24); border: 1px solid rgba(252, 76, 2, 120); border-radius: 10px;")
+        sl = QVBoxLayout(strava_box)
+        sl.setContentsMargins(12, 10, 12, 10)
+        sl.setSpacing(8)
+        shdr = QLabel("🟠 Strava -> Discovery Vitality Bridge (Auto-Upload Watch Workouts)")
+        shdr.setStyleSheet("font-size: 16px; font-weight: bold; color: #ff7043; border: none;")
+        sl.addWidget(shdr)
+
+        s_info = QLabel("1. Link Strava inside your Discovery Vitality app (Devices & Apps -> Strava).\n2. Create a free API App at https://strava.com (Authorization Callback Domain: localhost) and connect below:")
+        s_info.setWordWrap(True)
+        s_info.setStyleSheet("color: #e2e8f0; font-size: 13px; border: none;")
+        sl.addWidget(s_info)
+
+        s_row1 = QHBoxLayout()
+        self.strava_cid = QLineEdit(str(scfg.get("client_id", ""))); self.strava_cid.setPlaceholderText("Strava Client ID")
+        self.strava_sec = QLineEdit(str(scfg.get("client_secret", ""))); self.strava_sec.setPlaceholderText("Strava Client Secret"); self.strava_sec.setEchoMode(QLineEdit.Password)
+        s_row1.addWidget(QLabel("Client ID:"))
+        s_row1.addWidget(self.strava_cid, 1)
+        s_row1.addWidget(QLabel("Secret:"))
+        s_row1.addWidget(self.strava_sec, 1)
+        sl.addLayout(s_row1)
+
+        s_row2 = QHBoxLayout()
+        self.chk_step_walks = QCheckBox("Auto-upload daily step goal (≥7,500 steps) as Walk")
+        self.chk_step_walks.setChecked(bool(scfg.get("upload_step_walks", True)))
+        self.chk_step_walks.setStyleSheet("color: #ffd54f; font-size: 13px; border: none;")
+        btn_auth_strava = QPushButton("🔗 Connect Strava (Browser)")
+        btn_auth_strava.setStyleSheet("background-color: #fc4c02; color: #ffffff; font-weight: bold;")
+        btn_auth_strava.clicked.connect(self._connect_strava)
+        btn_sync_strava = QPushButton("⬆️ Sync Strava Now")
+        btn_sync_strava.setStyleSheet("background-color: #ff7043; color: #0b1016; font-weight: bold;")
+        btn_sync_strava.clicked.connect(self._sync_strava_now)
+        s_row2.addWidget(self.chk_step_walks, 1)
+        s_row2.addWidget(btn_auth_strava)
+        s_row2.addWidget(btn_sync_strava)
+        sl.addLayout(s_row2)
+        v.addWidget(strava_box)
+
         self.sync_log = QTextEdit()
         self.sync_log.setReadOnly(True)
         self.sync_log.setMaximumHeight(135)
@@ -375,3 +417,137 @@ class SettingsDialog(QDialog):
         latest = candidates[0]
         self._append_log(f"Importing latest smartwatch export: {os.path.basename(latest)}...")
         import_health_file_async(latest, lambda msg: (self.bridge.msg_sig.emit(msg), self.dataSynced.emit()))
+
+    def _connect_strava(self):
+        cfg = load_strava_cfg()
+        cfg["client_id"] = self.strava_cid.text().strip()
+        cfg["client_secret"] = self.strava_sec.text().strip()
+        cfg["upload_step_walks"] = self.chk_step_walks.isChecked()
+        save_strava_cfg(cfg)
+        authorize_strava_oauth_async(cfg["client_id"], cfg["client_secret"], lambda m: self.bridge.msg_sig.emit(m))
+
+    def _sync_strava_now(self):
+        cfg = load_strava_cfg()
+        if self.strava_cid.text().strip():
+            cfg["client_id"] = self.strava_cid.text().strip()
+        if self.strava_sec.text().strip():
+            cfg["client_secret"] = self.strava_sec.text().strip()
+        cfg["upload_step_walks"] = self.chk_step_walks.isChecked()
+        save_strava_cfg(cfg)
+        self._append_log("Syncing workouts with Strava -> Discovery Vitality...")
+        sync_strava_async(lambda m: (self.bridge.msg_sig.emit(m), self.dataSynced.emit()))
+
+
+    def _build_strava_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(18, 16, 18, 16)
+        v.setSpacing(12)
+
+        scfg = load_strava_cfg()
+        hdr = QLabel("🟠 Strava API & Discovery Vitality Integration (Google Account Login)")
+        hdr.setStyleSheet("font-size: 18px; font-weight: bold; color: #ff7043;")
+        v.addWidget(hdr)
+
+        guide = QLabel(
+            "• Discovery Vitality links directly to Strava (Discovery App -> Vitality -> Devices & Apps -> Strava).\n"
+            "• Because you sign in to Strava with your Google Account, Strava uses OAuth browser login rather than a plain password.\n"
+            "• Step 1: Visit https://strava.com (sign in with Google), create an app with Authorization Callback Domain: localhost.\n"
+            "• Step 2: Enter your Google Login Email, Strava Client ID & Client Secret below, then click 'Sign In with Google / Strava'."
+        )
+        guide.setWordWrap(True)
+        guide.setStyleSheet("background-color: rgba(252, 76, 2, 24); border: 1px solid rgba(252, 76, 2, 110); border-radius: 8px; padding: 10px; color: #f8fafc; font-size: 13px;")
+        v.addWidget(guide)
+
+        form = QFormLayout()
+        form.setSpacing(9)
+
+        self.st_google_email = QLineEdit(str(scfg.get("google_email", "")))
+        self.st_google_email.setPlaceholderText("your.email@gmail.com (Google account used for Strava)")
+
+        self.st_username = QLineEdit(str(scfg.get("strava_username", "")))
+        self.st_username.setPlaceholderText("Strava Username / Display Name (auto-filled after login)")
+
+        self.st_client_id = QLineEdit(str(scfg.get("client_id", "")))
+        self.st_client_id.setPlaceholderText("Numeric Client ID from Strava API Settings")
+
+        self.st_client_secret = QLineEdit(str(scfg.get("client_secret", "")))
+        self.st_client_secret.setEchoMode(QLineEdit.Password)
+        self.st_client_secret.setPlaceholderText("Client Secret from Strava API Settings")
+
+        self.st_refresh_tok = QLineEdit(str(scfg.get("refresh_token", "")))
+        self.st_refresh_tok.setEchoMode(QLineEdit.Password)
+        self.st_refresh_tok.setPlaceholderText("Auto-populated via Google/Browser OAuth (or paste Refresh Token)")
+
+        self.st_step_walks = QCheckBox("Auto-upload daily step goal (≥7,500 steps) as a Walk workout for Vitality points")
+        self.st_step_walks.setChecked(bool(scfg.get("upload_step_walks", True)))
+        self.st_step_walks.setStyleSheet("color: #ffd54f; font-weight: bold; font-size: 14px;")
+
+        form.addRow("Google Login Email:", self.st_google_email)
+        form.addRow("Strava Username:", self.st_username)
+        form.addRow("Strava Client ID:", self.st_client_id)
+        form.addRow("Strava Client Secret:", self.st_client_secret)
+        form.addRow("OAuth Refresh Token:", self.st_refresh_tok)
+        form.addRow("", self.st_step_walks)
+        v.addLayout(form)
+
+        status_txt = "✅ Connected (OAuth Refresh Token Saved)" if scfg.get("refresh_token") else "⚠️ Not Authorized Yet — Click 'Sign In with Google / Strava' below"
+        self.st_status_lbl = QLabel(status_txt)
+        self.st_status_lbl.setStyleSheet("color: #69f0ae; font-weight: bold; font-size: 14px;")
+        v.addWidget(self.st_status_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_save = QPushButton("💾 Save Strava Credentials")
+        btn_save.clicked.connect(self._save_strava_tab)
+
+        btn_oauth = QPushButton("🔗 Sign In with Google / Strava")
+        btn_oauth.setStyleSheet("background-color: #fc4c02; color: #ffffff; font-weight: bold;")
+        btn_oauth.clicked.connect(self._oauth_strava_tab)
+
+        btn_push = QPushButton("⬆️ Upload to Strava -> Discovery Now")
+        btn_push.setStyleSheet("background-color: #00c853; color: #ffffff; font-weight: bold;")
+        btn_push.clicked.connect(self._sync_strava_tab)
+
+        btn_row.addWidget(btn_save)
+        btn_row.addWidget(btn_oauth, 1)
+        btn_row.addWidget(btn_push)
+        v.addLayout(btn_row)
+
+        self.strava_log = QTextEdit()
+        self.strava_log.setReadOnly(True)
+        self.strava_log.setMaximumHeight(95)
+        self.strava_log.setPlaceholderText("Strava & Discovery Vitality upload status log...")
+        self.bridge.msg_sig.connect(lambda m: self.strava_log.append(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {m}") if hasattr(self, "strava_log") else None)
+        v.addWidget(self.strava_log)
+        return w
+
+    def _save_strava_tab(self):
+        cfg = load_strava_cfg()
+        cfg["google_email"] = self.st_google_email.text().strip()
+        cfg["strava_username"] = self.st_username.text().strip()
+        cfg["client_id"] = self.st_client_id.text().strip()
+        cfg["client_secret"] = self.st_client_secret.text().strip()
+        if self.st_refresh_tok.text().strip():
+            cfg["refresh_token"] = self.st_refresh_tok.text().strip()
+        cfg["upload_step_walks"] = self.st_step_walks.isChecked()
+        save_strava_cfg(cfg)
+        self.st_status_lbl.setText("✅ Strava settings saved!" if cfg.get("refresh_token") else "Saved credentials — click 'Sign In with Google / Strava' to authorize.")
+        self.bridge.msg_sig.emit("Saved Strava & Discovery Vitality settings.")
+
+    def _oauth_strava_tab(self):
+        self._save_strava_tab()
+        cfg = load_strava_cfg()
+        def _done(msg: str):
+            self.bridge.msg_sig.emit(msg)
+            fresh = load_strava_cfg()
+            if fresh.get("refresh_token"):
+                self.st_refresh_tok.setText(fresh["refresh_token"])
+                if fresh.get("strava_username"):
+                    self.st_username.setText(fresh["strava_username"])
+                self.st_status_lbl.setText(f"✅ Connected as {fresh.get('strava_username') or fresh.get('google_email') or 'Strava Athlete'}")
+        authorize_strava_oauth_async(cfg["client_id"], cfg["client_secret"], _done, google_email=cfg.get("google_email", ""))
+
+    def _sync_strava_tab(self):
+        self._save_strava_tab()
+        self.bridge.msg_sig.emit("Uploading PA90 workouts to Strava for Discovery Vitality...")
+        sync_strava_async(lambda m: (self.bridge.msg_sig.emit(m), self.dataSynced.emit()))

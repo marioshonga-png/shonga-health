@@ -28,6 +28,9 @@ from shonga_health.ai_narrator import compute_period_analytics, generate_ai_narr
 from shonga_health.report_exporter import export_word_report, RANGE_DAYS
 from shonga_health.ai_importer import import_health_file_async
 from shonga_health.detail_pages import PAGE_DEFS, MetricDetailPage
+from shonga_health.pa90_ble import sync_pa90_async
+from shonga_health.sensors_sync import sync_strava_async
+from shonga_health.goals_widget import GoalsDashboardBar, GoalsManagementPage
 
 class _UiBridge(QObject):
     status_sig = Signal(str)
@@ -227,6 +230,16 @@ class MainDashboardWindow(QMainWindow):
         btn_imp.clicked.connect(self.do_import_file)
         top_bar.addWidget(btn_imp)
 
+        self.btn_sync_watch = QPushButton("⌚ SYNC WATCH")
+        self.btn_sync_watch.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(0,151,167,0), stop:0.12 rgba(0,151,167,240), stop:0.88 rgba(0,151,167,240), stop:1 rgba(0,151,167,0));")
+        self.btn_sync_watch.clicked.connect(self.do_sync_watch)
+        top_bar.addWidget(self.btn_sync_watch)
+
+        self.btn_sync_strava = QPushButton("🟠 SYNC STRAVA")
+        self.btn_sync_strava.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(252,76,2,0), stop:0.12 rgba(252,76,2,240), stop:0.88 rgba(252,76,2,240), stop:1 rgba(252,76,2,0));")
+        self.btn_sync_strava.clicked.connect(self.do_sync_strava)
+        top_bar.addWidget(self.btn_sync_strava)
+
         btn_settings = QPushButton("⚙ Settings")
         btn_settings.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(2,132,199,0), stop:0.14 rgba(2,132,199,235), stop:0.86 rgba(2,132,199,235), stop:1 rgba(2,132,199,0));")
         btn_settings.clicked.connect(self.show_settings)
@@ -245,6 +258,7 @@ class MainDashboardWindow(QMainWindow):
         self.page_combo.setMinimumWidth(195)
         self.page_combo.setStyleSheet("background-color: #d50000; color: #ffffff; font-weight: bold; font-size: 16px; padding: 8px 12px; border-radius: 7px;")
         self.page_combo.addItem("Dashboard")
+        self.page_combo.addItem("Goals")
         for p_key, _, _, _, _ in PAGE_DEFS:
             self.page_combo.addItem(p_key)
         self.page_combo.setCurrentText("Dashboard")
@@ -274,6 +288,10 @@ class MainDashboardWindow(QMainWindow):
         self.main_lay = QVBoxLayout(root)
         self.main_lay.setSpacing(12)
         self.main_lay.setContentsMargins(4, 4, 4, 18)
+
+        self.goals_bar = GoalsDashboardBar(self)
+        self.goals_bar.manageRequested.connect(lambda: self.page_combo.setCurrentText("Goals"))
+        self.main_lay.addWidget(self.goals_bar)
 
         splash_card = _FadedCard(is_ai=True)
         sp_lay = QHBoxLayout(splash_card)
@@ -389,7 +407,7 @@ class MainDashboardWindow(QMainWindow):
         bp_c_lbl.setStyleSheet("font-size: 18px; font-weight: bold; color: #ff5252;")
         self.bp_chart_range = QComboBox()
         self.bp_chart_range.addItems(["Day", "Week", "Month", "6 Months", "Year"])
-        self.bp_chart_range.setCurrentText("Month")
+        self.bp_chart_range.setCurrentText("Day")
         self.bp_chart_range.setStyleSheet("padding: 4px 10px; font-size: 14px;")
         self.bp_chart_range.currentTextChanged.connect(self.refresh_all)
         bp_c_hdr.addWidget(bp_c_lbl); bp_c_hdr.addStretch(); bp_c_hdr.addWidget(self.bp_chart_range)
@@ -405,7 +423,7 @@ class MainDashboardWindow(QMainWindow):
         st_c_lbl.setStyleSheet("font-size: 18px; font-weight: bold; color: #00e5ff;")
         self.st_chart_range = QComboBox()
         self.st_chart_range.addItems(["Day", "Week", "Month", "6 Months", "Year"])
-        self.st_chart_range.setCurrentText("Month")
+        self.st_chart_range.setCurrentText("Day")
         self.st_chart_range.setStyleSheet("padding: 4px 10px; font-size: 14px;")
         self.st_chart_range.currentTextChanged.connect(self.refresh_all)
         st_c_hdr.addWidget(st_c_lbl); st_c_hdr.addStretch(); st_c_hdr.addWidget(self.st_chart_range)
@@ -434,6 +452,9 @@ class MainDashboardWindow(QMainWindow):
         self.ai_box.setStyleSheet("background-color: rgba(18, 24, 34, 200); color: #e2e8f0; font-size: 16px; border-radius: 8px; border: none; padding: 10px;")
         ai_lay.addWidget(self.ai_box)
         self.main_lay.addWidget(ai_card)
+
+        self.goals_page = GoalsManagementPage(on_back=lambda: self.page_combo.setCurrentText("Dashboard"), on_goals_changed=self.refresh_all, parent=self)
+        self.page_stack.addWidget(self.goals_page)
 
         self.detail_pages = {}
         for p_key, p_title, p_accent, p_btn, p_dlg in PAGE_DEFS:
@@ -478,6 +499,9 @@ class MainDashboardWindow(QMainWindow):
         if name == "Dashboard":
             self.page_stack.setCurrentWidget(self.scroll)
             self.refresh_all()
+        elif name == "Goals":
+            self.goals_page.reload()
+            self.page_stack.setCurrentWidget(self.goals_page)
         elif name in self.detail_pages:
             page = self.detail_pages[name]
             if hasattr(page, "page_date"): page.page_date.setDate(self.date_edit.date())
@@ -610,6 +634,23 @@ class MainDashboardWindow(QMainWindow):
     def _on_import_done(self, msg: str):
         self.status_lbl.setText(msg)
         self.refresh_all()
+
+    def do_sync_strava(self):
+        self.btn_sync_strava.setEnabled(False)
+        self.status_lbl.setText("Uploading workouts to Strava for Discovery Vitality...")
+        def _cb(msg: str):
+            self.bridge.status_sig.emit(msg)
+            self.btn_sync_strava.setEnabled(True)
+        sync_strava_async(_cb)
+
+    def do_sync_watch(self):
+        self.btn_sync_watch.setEnabled(False)
+        self.status_lbl.setText("Syncing PA90 smartwatch over Bluetooth LE...")
+        def _cb(msg: str):
+            self.bridge.status_sig.emit(msg)
+            if not msg.startswith("Scanning"):
+                self.btn_sync_watch.setEnabled(True)
+        sync_pa90_async(_cb)
     def run_ai_narrator(self):
         days = RANGE_DAYS.get(self.range_box.currentText(), 30)
         self.ai_box.setPlainText("Analyzing health metrics and generating clinical narrative...")
@@ -638,9 +679,16 @@ class MainDashboardWindow(QMainWindow):
             dist = act["dist_km"] if act else 0.0
             act_kcal = act["kcal_burned"] if act else 0.0
 
-            slp = c.execute("SELECT sleep_hrs, quality FROM sleep_log WHERE date_str=?", (d_str,)).fetchone()
+            slp = c.execute("SELECT * FROM sleep_log WHERE date_str=?", (d_str,)).fetchone()
             sleep_hrs = slp["sleep_hrs"] if slp else 0.0
-            sleep_q = slp["quality"] if slp else "No entry"
+            if slp:
+                sk = slp.keys()
+                dh = float(slp["deep_hrs"] or 0.0) if "deep_hrs" in sk else 0.0
+                lh = float(slp["light_hrs"] or 0.0) if "light_hrs" in sk else 0.0
+                rh = float(slp["rem_hrs"] or 0.0) if "rem_hrs" in sk else 0.0
+                sleep_q = f"D:{dh:.1f}h L:{lh:.1f}h R:{rh:.1f}h" if (dh + lh + rh) > 0 else slp["quality"]
+            else:
+                sleep_q = "No entry"
 
             w_rows = c.execute(
                 "SELECT exercise_type, duration_min, calories, steps FROM workouts_log WHERE date_str=?", (d_str,)

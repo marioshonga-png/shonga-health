@@ -31,6 +31,21 @@ def init_db():
             dist_km REAL DEFAULT 0.0,
             updated_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS sleep_segments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date_str TEXT NOT NULL,
+            start_ts TEXT NOT NULL,
+            end_ts TEXT NOT NULL,
+            stage TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS steps_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            steps INTEGER DEFAULT 0,
+            dist_km REAL DEFAULT 0.0,
+            kcal_burned REAL DEFAULT 0.0,
+            source TEXT DEFAULT 'Manual'
+        );
         CREATE TABLE IF NOT EXISTS workouts_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             date_str TEXT NOT NULL,
@@ -47,7 +62,7 @@ def init_db():
             sleep_hrs REAL DEFAULT 0.0,
             bed_time TEXT DEFAULT '22:30',
             wake_time TEXT DEFAULT '06:30',
-            quality TEXT DEFAULT 'Good',
+            quality TEXT DEFAULT 'Good', deep_hrs REAL DEFAULT 0.0, light_hrs REAL DEFAULT 0.0, rem_hrs REAL DEFAULT 0.0, awake_hrs REAL DEFAULT 0.0,
             updated_at TEXT
         );
         CREATE TABLE IF NOT EXISTS blood_pressure (
