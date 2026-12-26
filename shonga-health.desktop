@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Shonga Health Tracker
+GenericName=Personal Health & Fitness Tracker
+Comment=Native Linux Health, Vitals, Nutrition & AI Coach by Dr M Shonga
+Exec=/usr/bin/shonga-health
+Icon=applications-science
+Terminal=false
+Categories=Science;MedicalSoftware;Utility;
