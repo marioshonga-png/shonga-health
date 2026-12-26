@@ -158,7 +158,7 @@ def _run_gatttool_sync(mac: str, on_log) -> bytes:
                                 p_len = (b[2] << 8) | b[3]
                                 w_pay = b[6 : 6 + p_len]
                                 if w_pay:
-                                    ack_hex = _pack_sma_ack(w_pay)
+                                    ack_hex = _pack_sma_ack(w_pay[:3])
                                     gt.stdin.write(f"char-write-cmd 0x0006 {ack_hex}\n".encode())
                                     gt.stdin.flush()
         return batch
