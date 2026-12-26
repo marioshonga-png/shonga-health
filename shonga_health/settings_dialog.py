@@ -11,6 +11,7 @@ from shonga_health.goals_widget import ensure_settings_table
 from shonga_health.nutrition_ai import search_local_foods, search_open_food_facts_async
 from shonga_health.meds_ai import search_local_meds, search_online_meds_async
 from shonga_health.ai_importer import import_health_file_async
+from shonga_health.pa90_ble import sync_pa90_async
 
 SMARTWATCH_PROFILES = {
     "Polaroid Boost (via Smart-Time Pro App)": {
@@ -315,11 +316,15 @@ class SettingsDialog(QDialog):
         act_row = QHBoxLayout()
         btn_save_dev = QPushButton("Save Device Profile")
         btn_save_dev.clicked.connect(self._save_device)
-        btn_sync_now = QPushButton("🔄 Sync Smartwatch / Smart-Time Pro Folder Now")
+        btn_ble_pa90 = QPushButton("📡 Direct BLE Sync (PA90 Watch)")
+        btn_ble_pa90.setStyleSheet("background-color: #00e5ff; color: #0b1016;")
+        btn_ble_pa90.clicked.connect(self._run_pa90_ble)
+        btn_sync_now = QPushButton("🔄 Sync Folder")
         btn_sync_now.setStyleSheet("background-color: #1de9b6; color: #0b1016;")
         btn_sync_now.clicked.connect(self._run_device_sync)
         act_row.addWidget(btn_save_dev)
-        act_row.addWidget(btn_sync_now, 1)
+        act_row.addWidget(btn_ble_pa90, 1)
+        act_row.addWidget(btn_sync_now)
         v.addLayout(act_row)
 
         self.sync_log = QTextEdit()
@@ -348,6 +353,9 @@ class SettingsDialog(QDialog):
             "phone_sync_dir": self.sync_dir_in.text().strip(),
         })
         self._append_log(f"Saved smartwatch profile: {self.watch_combo.currentText()} via {self.app_combo.currentText()}.")
+
+    def _run_pa90_ble(self):
+        sync_pa90_async(lambda msg: (self.bridge.msg_sig.emit(msg), self.dataSynced.emit()))
 
     def _run_device_sync(self):
         self._save_device()
