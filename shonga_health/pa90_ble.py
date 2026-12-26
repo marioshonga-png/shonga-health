@@ -70,7 +70,7 @@ async def _scan_and_sync_pa90(on_log):
         on_log(f"PA90 not found in scan. Ensure Gadgetbridge/Smart-Time Pro is disconnected. Seen: {', '.join(found_names) or 'none'}")
         return
 
-    on_log(f"Found {target.name} [{target.address}] (RSSI {target.rssi} dBm). Connecting...")
+    on_log(f"Found {target.name} [{target.address}] (Polaroid Boost BLE). Connecting...")
     captured = []
 
     async with BleakClient(target.address, timeout=15.0) as client:
